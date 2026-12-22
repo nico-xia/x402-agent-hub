@@ -1,0 +1,32 @@
+{
+  "name": "x402-agent-hub",
+  "version": "1.0.0",
+  "description": "Zero-dependency unified x402 Base USDC commercial API & MCP edge gateway aggregating Web3 Bounty Radar, Solidity Sentinel, and Token Risk API.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "bin": {
+    "x402-agent-hub": "./src/index.ts"
+  },
+  "scripts": {
+    "start": "node src/index.ts",
+    "dev": "node --watch src/index.ts",
+    "test": "node --test test/*.test.ts"
+  },
+  "keywords": [
+    "x402",
+    "x402-bazaar",
+    "base",
+    "usdc",
+    "mcp",
+    "streamable-http",
+    "cloudflare-workers",
+    "vercel",
+    "solidity-security",
+    "token-risk",
+    "web3-bounty",
+    "http-402"
+  ]
+}

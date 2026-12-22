@@ -1,0 +1,452 @@
+import {
+  formatUsdcFromAtomic,
+  HUB_SERVICE_NAME,
+  HUB_SERVICE_VERSION,
+  loadHubConfig,
+  type HubConfig
+} from "./config.ts";
+import { buildHubMcpServerCard, createHubMcpHandler, HUB_MCP_TOOLS, MCP_PROTOCOL_VERSION } from "./hub-mcp.ts";
+import { buildHubOpenApiDocument } from "./hub-openapi.ts";
+import { BountyRadar } from "./services/bounty-radar/engine/radar.ts";
+import { createFetchHandler as createBountyHandler } from "./services/bounty-radar/fetch-handler.ts";
+import type { FetchLike } from "./services/bounty-radar/types.ts";
+import {
+  buildDiscoveryDocument as buildBountyDiscovery,
+  PaymentReplayCache
+} from "./services/bounty-radar/x402/protocol.ts";
+import { createFetchHandler as createSentinelHandler } from "./services/solidity-sentinel/fetch-handler.ts";
+import { buildDiscoveryDocument as buildSentinelDiscovery } from "./services/solidity-sentinel/x402/protocol.ts";
+import { createFetchHandler as createRiskHandler } from "./services/token-risk/fetch-handler.ts";
+import { buildDiscoveryDocument as buildRiskDiscovery } from "./services/token-risk/x402/protocol.ts";
+
+export type FetchHandlerEnv = Record<string, string | undefined>;
+
+export interface CreateHubHandlerOptions {
+  config?: HubConfig;
+  radar?: BountyRadar;
+  fetchFn?: FetchLike;
+  replayCache?: PaymentReplayCache;
+  startedAt?: number;
+}
+
+export const MAX_JSON_BODY_BYTES = 1_048_576;
+
+export const CORS_HEADERS: Record<string, string> = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type, Accept, X-PAYMENT, PAYMENT-SIGNATURE, Mcp-Session-Id, MCP-Protocol-Version",
+  "Access-Control-Expose-Headers": "PAYMENT-REQUIRED, X-PAYMENT-RESPONSE, MCP-Protocol-Version"
+};
+
+const MODULE_STARTED_AT = Date.now();
+const sharedRadarByKey = new Map<string, BountyRadar>();
+const sharedReplayCache = new PaymentReplayCache();
+
+function jsonResponse(
+  status: number,
+  body: unknown,
+  extraHeaders: Record<string, string> = {}
+): Response {
+  return new Response(JSON.stringify(body, null, 2), {
+    status,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "X-Content-Type-Options": "nosniff",
+      ...CORS_HEADERS,
+      ...extraHeaders
+    }
+  });
+}
+
+function resolveRequestBaseUrl(request: Request, config: HubConfig): string {
+  try {
+    const reqUrl = new URL(request.url);
+    const forwardedHost = request.headers.get("x-forwarded-host")?.split(",")[0]?.trim();
+    const host = forwardedHost || request.headers.get("host")?.trim() || reqUrl.host;
+    if (!host) return config.publicBaseUrl;
+    const forwardedProto = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim();
+    const proto = forwardedProto || reqUrl.protocol.replace(/:$/, "") || "https";
+    return `${proto}://${host}`;
+  } catch {
+    return config.publicBaseUrl;
+  }
+}
+
+async function readBoundedTextBody(request: Request, maxBytes = MAX_JSON_BODY_BYTES): Promise<string> {
+  const contentLengthHeader = request.headers.get("content-length");
+  if (contentLengthHeader) {
+    const declaredLength = Number.parseInt(contentLengthHeader, 10);
+    if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+      throw new Error("Payload too large");
+    }
+  }
+
+  const rawBody = await request.text();
+  if (new TextEncoder().encode(rawBody).byteLength > maxBytes) {
+    throw new Error("Payload too large");
+  }
+  return rawBody;
+}
+
+function getSharedRadar(config: HubConfig, fetchFn?: FetchLike): BountyRadar {
+  const br = config.bountyRadar;
+  if (fetchFn) {
+    return new BountyRadar({
+      cacheTtlMs: br.cacheTtlMs,
+      githubToken: br.githubToken,
+      upstreamTimeoutMs: br.upstreamTimeoutMs,
+      fetchFn
+    });
+  }
+  const key = `${br.cacheTtlMs}|${br.upstreamTimeoutMs}|${br.githubToken ?? ""}`;
+  let radar = sharedRadarByKey.get(key);
+  if (!radar) {
+    radar = new BountyRadar({
+      cacheTtlMs: br.cacheTtlMs,
+      githubToken: br.githubToken,
+      upstreamTimeoutMs: br.upstreamTimeoutMs
+    });
+    sharedRadarByKey.set(key, radar);
+  }
+  return radar;
+}
+
+export function buildHubDiscoveryDocument(config: HubConfig, baseUrl = config.publicBaseUrl): Record<string, unknown> {
+  const normalizedBase = baseUrl.replace(/\/+$/, "");
+  const bountyDoc = buildBountyDiscovery(config.bountyRadar, `${normalizedBase}/bounty-radar`);
+  const sentinelDoc = buildSentinelDiscovery(config.soliditySentinel, `${normalizedBase}/solidity-sentinel`);
+  const riskDoc = buildRiskDiscovery(config.tokenRisk, `${normalizedBase}/token-risk`);
+
+  const prefixResources = (
+    prefix: string,
+    serviceName: string,
+    resources: Array<Record<string, unknown>>
+  ): Array<Record<string, unknown>> =>
+    resources.map((res) => ({
+      ...res,
+      service: serviceName,
+      path: `${prefix}${String(res.path)}`
+    }));
+
+  const resources = [
+    ...prefixResources("/bounty-radar", "web3-bounty-radar", bountyDoc.resources as unknown as Array<Record<string, unknown>>),
+    ...prefixResources("/solidity-sentinel", "x402-solidity-sentinel", sentinelDoc.resources as unknown as Array<Record<string, unknown>>),
+    ...prefixResources("/token-risk", "x402-token-risk-api", riskDoc.resources as unknown as Array<Record<string, unknown>>)
+  ];
+
+  return {
+    x402Version: 1,
+    service: {
+      name: HUB_SERVICE_NAME,
+      version: HUB_SERVICE_VERSION,
+      description:
+        "Unified zero-dependency x402 commercial gateway aggregating Web3 Bounty Radar, Solidity Sentinel, and Token Risk API with Base USDC micropayments",
+      ...(config.iconUrl ? { iconUrl: config.iconUrl } : {}),
+      openapiUrl: `${normalizedBase}/openapi.json`,
+      mcpEndpoint: `${normalizedBase}/mcp`,
+      mcpServerCardUrl: `${normalizedBase}/.well-known/mcp/server-card.json`
+    },
+    payment: {
+      scheme: "exact",
+      payTo: config.payTo,
+      network: config.network,
+      networkAlias: config.networkAlias,
+      chainId: config.chainId,
+      asset: config.asset,
+      assetSymbol: config.assetSymbol,
+      assetDecimals: config.assetDecimals,
+      facilitatorUrl: config.facilitatorUrl
+    },
+    resources
+  };
+}
+
+function buildServiceCatalog(config: HubConfig): Array<Record<string, unknown>> {
+  return [
+    {
+      id: "bounty-radar",
+      name: "web3-bounty-radar",
+      prefix: "/bounty-radar",
+      description: "KYC-free real-time Web3 & OSS bounty intelligence (Immunefi + GitHub USDC/Wave)",
+      freeEndpoints: ["GET /bounty-radar/health", "GET /bounty-radar/v1/bounties/preview"],
+      paidEndpoints: [
+        {
+          method: "GET",
+          path: "/bounty-radar/v1/bounties/verified",
+          priceUsdc: formatUsdcFromAtomic(config.bountyRadar.priceVerifiedAtomic),
+          priceAtomic: config.bountyRadar.priceVerifiedAtomic
+        },
+        {
+          method: "GET",
+          path: "/bounty-radar/v1/bounties/search",
+          priceUsdc: formatUsdcFromAtomic(config.bountyRadar.priceSearchAtomic),
+          priceAtomic: config.bountyRadar.priceSearchAtomic
+        }
+      ]
+    },
+    {
+      id: "solidity-sentinel",
+      name: "x402-solidity-sentinel",
+      prefix: "/solidity-sentinel",
+      description: "Defensive Solidity static security analyzer across 18 high-signal vulnerability rules",
+      freeEndpoints: [
+        "GET /solidity-sentinel/health",
+        "GET /solidity-sentinel/v1/rules",
+        "POST /solidity-sentinel/v1/scan/preview"
+      ],
+      paidEndpoints: [
+        {
+          method: "POST",
+          path: "/solidity-sentinel/v1/scan/full",
+          priceUsdc: formatUsdcFromAtomic(config.soliditySentinel.priceScanFullAtomic),
+          priceAtomic: config.soliditySentinel.priceScanFullAtomic
+        }
+      ]
+    },
+    {
+      id: "token-risk",
+      name: "x402-token-risk-api",
+      prefix: "/token-risk",
+      description: "Multi-chain EVM token & contract real-time RPC and bytecode risk analyzer (Ethereum, Base, Arbitrum, Optimism, X Layer)",
+      freeEndpoints: [
+        "GET /token-risk/health",
+        "GET /token-risk/v1/chains",
+        "POST /token-risk/v1/risk/preview"
+      ],
+      paidEndpoints: [
+        {
+          method: "POST",
+          path: "/token-risk/v1/risk/full",
+          priceUsdc: formatUsdcFromAtomic(config.tokenRisk.priceRiskFullAtomic),
+          priceAtomic: config.tokenRisk.priceRiskFullAtomic
+        }
+      ]
+    }
+  ];
+}
+
+function rewriteRequestForPrefix(request: Request, url: URL, prefix: string): Request {
+  const strippedPath = url.pathname.slice(prefix.length) || "/";
+  const targetUrl = new URL(url.toString());
+  targetUrl.pathname = strippedPath;
+  return new Request(targetUrl.toString(), request);
+}
+
+export function createHubHandler(options: CreateHubHandlerOptions = {}): (request: Request) => Promise<Response> {
+  const config = options.config ?? loadHubConfig();
+  const radar =
+    options.radar ??
+    new BountyRadar({
+      cacheTtlMs: config.bountyRadar.cacheTtlMs,
+      githubToken: config.bountyRadar.githubToken,
+      upstreamTimeoutMs: config.bountyRadar.upstreamTimeoutMs,
+      fetchFn: options.fetchFn
+    });
+  const replayCache = options.replayCache ?? new PaymentReplayCache();
+  const startedAt = options.startedAt ?? Date.now();
+
+  const bountyHandler = createBountyHandler({
+    config: config.bountyRadar,
+    radar,
+    fetchFn: options.fetchFn,
+    replayCache,
+    startedAt,
+    mountPrefix: "/bounty-radar"
+  });
+  const sentinelHandler = createSentinelHandler({
+    config: config.soliditySentinel,
+    fetchFn: options.fetchFn,
+    replayCache,
+    startedAt,
+    mountPrefix: "/solidity-sentinel"
+  });
+  const riskHandler = createRiskHandler({
+    config: config.tokenRisk,
+    fetchFn: options.fetchFn,
+    replayCache,
+    startedAt,
+    mountPrefix: "/token-risk"
+  });
+
+  const hubMcpHandler = createHubMcpHandler({
+    config,
+    radar,
+    replayCache,
+    fetchFn: options.fetchFn
+  });
+
+  return async (request: Request): Promise<Response> => {
+    try {
+      if (request.method === "OPTIONS") {
+        return new Response(null, { status: 204, headers: CORS_HEADERS });
+      }
+
+      const baseUrl = resolveRequestBaseUrl(request, config);
+      const url = new URL(request.url, baseUrl);
+      const pathname = url.pathname;
+
+      // Prefix routing to the 3 mounted x402 sub-services
+      if (pathname === "/bounty-radar" || pathname.startsWith("/bounty-radar/")) {
+        return bountyHandler(rewriteRequestForPrefix(request, url, "/bounty-radar"));
+      }
+      if (pathname === "/solidity-sentinel" || pathname.startsWith("/solidity-sentinel/")) {
+        return sentinelHandler(rewriteRequestForPrefix(request, url, "/solidity-sentinel"));
+      }
+      if (pathname === "/token-risk" || pathname.startsWith("/token-risk/")) {
+        return riskHandler(rewriteRequestForPrefix(request, url, "/token-risk"));
+      }
+
+      // Unified Streamable HTTP MCP JSON-RPC 2.0 endpoint
+      if (pathname === "/mcp") {
+        if (request.method !== "POST") {
+          return jsonResponse(405, { error: "Method Not Allowed", allowed: ["POST", "OPTIONS"] });
+        }
+
+        let rawBody: string;
+        try {
+          rawBody = await readBoundedTextBody(request);
+        } catch (err) {
+          const status = err instanceof Error && err.message === "Payload too large" ? 413 : 400;
+          return jsonResponse(status, {
+            jsonrpc: "2.0",
+            id: null,
+            error: { code: -32700, message: err instanceof Error ? err.message : "Failed to read body" }
+          });
+        }
+
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(rawBody);
+        } catch {
+          return jsonResponse(400, {
+            jsonrpc: "2.0",
+            id: null,
+            error: { code: -32700, message: "Parse error" }
+          });
+        }
+
+        const rpcResponse = await hubMcpHandler.handlePayload(parsed, baseUrl);
+        if (rpcResponse === null) {
+          return new Response(null, {
+            status: 202,
+            headers: {
+              ...CORS_HEADERS,
+              "MCP-Protocol-Version": MCP_PROTOCOL_VERSION
+            }
+          });
+        }
+
+        return jsonResponse(200, rpcResponse, {
+          "MCP-Protocol-Version": MCP_PROTOCOL_VERSION
+        });
+      }
+
+      if (request.method !== "GET") {
+        return jsonResponse(405, { error: "Method Not Allowed", allowed: ["GET", "OPTIONS"] });
+      }
+
+      if (pathname === "/") {
+        return jsonResponse(200, {
+          service: HUB_SERVICE_NAME,
+          version: HUB_SERVICE_VERSION,
+          description:
+            "Unified zero-dependency x402 Base USDC commercial API & MCP gateway aggregating Web3 Bounty Radar, Solidity Sentinel, and Token Risk API",
+          endpoints: {
+            health: "/health",
+            x402Discovery: "/.well-known/x402",
+            openApi: "/openapi.json",
+            mcpServerCard: "/.well-known/mcp/server-card.json",
+            mcpStreamableHttp: "/mcp"
+          },
+          mcpToolCount: HUB_MCP_TOOLS.length,
+          services: buildServiceCatalog(config),
+          payment: {
+            protocol: "x402",
+            scheme: "exact",
+            network: config.network,
+            networkAlias: config.networkAlias,
+            chainId: config.chainId,
+            asset: config.asset,
+            assetSymbol: config.assetSymbol,
+            payTo: config.payTo,
+            facilitatorUrl: config.facilitatorUrl
+          }
+        });
+      }
+
+      if (pathname === "/health") {
+        return jsonResponse(200, {
+          status: "ok",
+          service: HUB_SERVICE_NAME,
+          version: HUB_SERVICE_VERSION,
+          uptimeSeconds: Math.floor((Date.now() - startedAt) / 1000),
+          mcpToolCount: HUB_MCP_TOOLS.length,
+          services: buildServiceCatalog(config),
+          cache: {
+            bountyRadar: radar.getCacheStatus()
+          },
+          x402: {
+            network: config.network,
+            asset: config.asset,
+            payTo: config.payTo,
+            facilitatorUrl: config.facilitatorUrl
+          }
+        });
+      }
+
+      if (pathname === "/.well-known/x402") {
+        const doc = buildHubDiscoveryDocument(config, baseUrl);
+        return jsonResponse(200, doc, { "Cache-Control": "public, max-age=60" });
+      }
+
+      if (pathname === "/openapi.json") {
+        const spec = buildHubOpenApiDocument(config, baseUrl);
+        return jsonResponse(200, spec, { "Cache-Control": "public, max-age=60" });
+      }
+
+      if (pathname === "/.well-known/mcp/server-card.json") {
+        const card = buildHubMcpServerCard(config, baseUrl);
+        return jsonResponse(200, card, { "Cache-Control": "public, max-age=60" });
+      }
+
+      return jsonResponse(404, {
+        error: "Not Found",
+        path: pathname,
+        availableEndpoints: [
+          "/",
+          "/health",
+          "/.well-known/x402",
+          "/openapi.json",
+          "/.well-known/mcp/server-card.json",
+          "/mcp",
+          "/bounty-radar/*",
+          "/solidity-sentinel/*",
+          "/token-risk/*"
+        ]
+      });
+    } catch (err) {
+      return jsonResponse(500, {
+        error: "Internal Server Error",
+        message: err instanceof Error ? err.message : String(err)
+      });
+    }
+  };
+}
+
+export async function handleHubFetchRequest(
+  request: Request,
+  env?: FetchHandlerEnv,
+  options: CreateHubHandlerOptions = {}
+): Promise<Response> {
+  const config = options.config ?? loadHubConfig(env);
+  const radar = options.radar ?? getSharedRadar(config, options.fetchFn);
+  const replayCache = options.replayCache ?? sharedReplayCache;
+  const handler = createHubHandler({
+    config,
+    radar,
+    fetchFn: options.fetchFn,
+    replayCache,
+    startedAt: options.startedAt ?? MODULE_STARTED_AT
+  });
+  return handler(request);
+}
