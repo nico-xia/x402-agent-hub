@@ -373,6 +373,61 @@ export function createHubHandler(options: CreateHubHandlerOptions = {}): (reques
         return defiPulseHandler(rewriteRequestForPrefix(request, url, "/defi-pulse"));
       }
 
+      if (pathname === "/llms.txt" && request.method === "GET") {
+        const llmsTxt = [
+          "# x402 Agent Hub",
+          "",
+          "> Unified zero-dependency x402 v2 commercial API gateway & 15-tool Streamable HTTP MCP server on Base Mainnet USDC ($0.01-$0.10/call via PayAI Facilitator, zero API keys).",
+          "",
+          "## Discovery",
+          `- x402 Discovery: ${baseUrl}/.well-known/x402`,
+          `- OpenAPI 3.1: ${baseUrl}/openapi.json`,
+          `- Streamable HTTP MCP (15 tools): ${baseUrl}/mcp`,
+          `- MCP Server Card: ${baseUrl}/.well-known/mcp/server-card.json`,
+          `- Agents JSON: ${baseUrl}/.well-known/agents.json`,
+          "",
+          "## Paid Endpoints (Base Mainnet USDC, x402 v2 exact)",
+          `- GET ${baseUrl}/defi-pulse/v1/yields/top ($0.01 USDC) — Top verified DeFiLlama yields with TVL/stablecoin filtering`,
+          `- GET ${baseUrl}/defi-pulse/v1/prices ($0.01 USDC) — Multi-chain live token prices & 24h changes`,
+          `- GET ${baseUrl}/bounty-radar/v1/bounties/search ($0.02 USDC) — Filtered Web3 & OSS bounty search`,
+          `- POST ${baseUrl}/token-risk/v1/risk/full ($0.03 USDC) — 5-chain EVM live RPC, EIP-1967 proxy & bytecode risk report (Ethereum/Base/Arbitrum/Optimism/X Layer)`,
+          `- GET ${baseUrl}/bounty-radar/v1/bounties/verified ($0.05 USDC) — Scored, anti-honeypot Web3/OSS bounty feed`,
+          `- POST ${baseUrl}/solidity-sentinel/v1/scan/full ($0.10 USDC) — 18-rule defensive Solidity static security audit`,
+          "",
+          "## Free Preview Endpoints",
+          `- GET ${baseUrl}/defi-pulse/v1/gas/preview`,
+          `- GET ${baseUrl}/bounty-radar/v1/bounties/preview`,
+          `- POST ${baseUrl}/solidity-sentinel/v1/scan/preview`,
+          `- POST ${baseUrl}/token-risk/v1/risk/preview`,
+        ].join("\n") + "\n";
+        return new Response(llmsTxt, {
+          status: 200,
+          headers: { "content-type": "text/plain; charset=utf-8", ...CORS_HEADERS }
+        });
+      }
+
+      if ((pathname === "/.well-known/agents.json" || pathname === "/agents.json") && request.method === "GET") {
+        return jsonResponse(200, {
+          schemaVersion: "1.0",
+          name: HUB_SERVICE_NAME,
+          version: HUB_SERVICE_VERSION,
+          baseUrl,
+          mcpEndpoint: `${baseUrl}/mcp`,
+          openapiUrl: `${baseUrl}/openapi.json`,
+          x402DiscoveryUrl: `${baseUrl}/.well-known/x402`,
+          llmsTxtUrl: `${baseUrl}/llms.txt`,
+          payment: {
+            protocol: "x402",
+            version: 2,
+            network: config.network,
+            asset: config.asset,
+            payTo: config.payToAddress,
+            facilitatorUrl: config.facilitatorUrl
+          },
+          services: buildServiceCatalog(config)
+        });
+      }
+
       // Unified Streamable HTTP MCP JSON-RPC 2.0 endpoint
       if (pathname === "/mcp") {
         if (request.method !== "POST") {
