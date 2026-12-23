@@ -1,0 +1,32 @@
+name: Publish to Official MCP Registry
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download mcp-publisher
+        run: |
+          set -euo pipefail
+          LATEST_URL=$(curl -fsSL https://api.github.com/repos/modelcontextprotocol/registry/releases/latest | jq -r '[.assets[] | select(.name | test("linux_amd64\\.tar\\.gz$")) | .browser_download_url][0]')
+          curl -fsSL "$LATEST_URL" -o mcp-publisher.tar.gz
+          tar -xzf mcp-publisher.tar.gz
+          chmod +x ./mcp-publisher
+
+      - name: Authenticate via GitHub OIDC
+        run: ./mcp-publisher login github-oidc
+
+      - name: Publish server.json to Official MCP Registry
+        run: ./mcp-publisher publish
