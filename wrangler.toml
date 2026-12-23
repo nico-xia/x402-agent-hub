@@ -6,8 +6,9 @@ compatibility_date = "2025-03-01"
 enabled = true
 
 [vars]
+PUBLIC_BASE_URL = "https://x402-agent-hub.nico-xia.workers.dev"
 X402_NETWORK = "eip155:8453"
-X402_FACILITATOR_URL = "https://api.cdp.coinbase.com/platform/v2/x402"
+X402_FACILITATOR_URL = "https://facilitator.payai.network"
 PAY_TO_ADDRESS = "0x681fe2a52ecee7291c06fc95ee4a0a6dbf625cbc"
 PRICE_VERIFIED_USDC_ATOMIC = "50000"
 PRICE_SEARCH_USDC_ATOMIC = "20000"
