@@ -139,6 +139,7 @@ export interface X402Extensions {
 export interface X402PaymentRequirements {
   scheme: "exact";
   network: string;
+  amount: string;
   maxAmountRequired: string;
   resource: string;
   description: string;

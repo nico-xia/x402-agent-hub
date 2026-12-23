@@ -28,7 +28,7 @@ function encodeB64Json(obj: unknown): string {
 
 function createMockPaymentHeader(nonce = "0x" + "11".repeat(32)): string {
   return encodeB64Json({
-    x402Version: 1,
+    x402Version: 2,
     scheme: "exact",
     network: "eip155:8453",
     payload: {

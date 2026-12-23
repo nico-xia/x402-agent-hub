@@ -135,7 +135,7 @@ export function buildHubDiscoveryDocument(config: HubConfig, baseUrl = config.pu
   ];
 
   return {
-    x402Version: 1,
+    x402Version: 2,
     service: {
       name: HUB_SERVICE_NAME,
       version: HUB_SERVICE_VERSION,

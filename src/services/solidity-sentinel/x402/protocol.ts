@@ -223,6 +223,7 @@ export function buildPaymentRequirements(
   return {
     scheme: "exact",
     network: config.network,
+    amount: priceAtomic,
     maxAmountRequired: priceAtomic,
     resource: resourceUrl,
     description,
@@ -252,7 +253,7 @@ export function buildDiscoveryDocument(config: AppConfig, baseUrl = config.publi
   );
 
   return {
-    x402Version: 1,
+    x402Version: 2,
     service: {
       name: SERVICE_NAME,
       version: SERVICE_VERSION,
@@ -299,7 +300,7 @@ export function build402Body(
   extensions?: X402Extensions;
 } {
   return {
-    x402Version: 1,
+    x402Version: 2,
     error,
     resource: {
       url: requirements.resource,
@@ -443,7 +444,7 @@ export async function verifyAndSettlePayment(
       method: "POST",
       headers,
       body: JSON.stringify({
-        x402Version: 1,
+        x402Version: 2,
         paymentPayload,
         paymentRequirements: requirements
       }),
@@ -485,7 +486,7 @@ export async function verifyAndSettlePayment(
         method: "POST",
         headers,
         body: JSON.stringify({
-          x402Version: 1,
+          x402Version: 2,
           paymentPayload,
           paymentRequirements: requirements
         }),
