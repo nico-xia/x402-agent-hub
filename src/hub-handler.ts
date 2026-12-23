@@ -18,12 +18,16 @@ import { createFetchHandler as createSentinelHandler } from "./services/solidity
 import { buildDiscoveryDocument as buildSentinelDiscovery } from "./services/solidity-sentinel/x402/protocol.ts";
 import { createFetchHandler as createRiskHandler } from "./services/token-risk/fetch-handler.ts";
 import { buildDiscoveryDocument as buildRiskDiscovery } from "./services/token-risk/x402/protocol.ts";
+import { DeFiPulseEngine } from "./services/defi-pulse/engine/pulse.ts";
+import { createFetchHandler as createDefiPulseHandler } from "./services/defi-pulse/fetch-handler.ts";
+import { buildDiscoveryDocument as buildDefiPulseDiscovery } from "./services/defi-pulse/x402/protocol.ts";
 
 export type FetchHandlerEnv = Record<string, string | undefined>;
 
 export interface CreateHubHandlerOptions {
   config?: HubConfig;
   radar?: BountyRadar;
+  pulse?: DeFiPulseEngine;
   fetchFn?: FetchLike;
   replayCache?: PaymentReplayCache;
   startedAt?: number;
@@ -40,6 +44,7 @@ export const CORS_HEADERS: Record<string, string> = {
 
 const MODULE_STARTED_AT = Date.now();
 const sharedRadarByKey = new Map<string, BountyRadar>();
+const sharedPulseByKey = new Map<string, DeFiPulseEngine>();
 const sharedReplayCache = new PaymentReplayCache();
 
 function jsonResponse(
@@ -111,11 +116,37 @@ function getSharedRadar(config: HubConfig, fetchFn?: FetchLike): BountyRadar {
   return radar;
 }
 
+function getSharedPulse(config: HubConfig, fetchFn?: FetchLike): DeFiPulseEngine {
+  const dp = config.defiPulse;
+  if (fetchFn) {
+    return new DeFiPulseEngine({
+      rpcUrls: dp.rpcUrls,
+      yieldsCacheTtlMs: dp.yieldsCacheTtlMs,
+      pricesCacheTtlMs: dp.pricesCacheTtlMs,
+      upstreamTimeoutMs: dp.upstreamTimeoutMs,
+      fetchFn
+    });
+  }
+  const key = `${dp.rpcUrls.ethereum}|${dp.rpcUrls.base}|${dp.yieldsCacheTtlMs}|${dp.pricesCacheTtlMs}|${dp.upstreamTimeoutMs}`;
+  let pulse = sharedPulseByKey.get(key);
+  if (!pulse) {
+    pulse = new DeFiPulseEngine({
+      rpcUrls: dp.rpcUrls,
+      yieldsCacheTtlMs: dp.yieldsCacheTtlMs,
+      pricesCacheTtlMs: dp.pricesCacheTtlMs,
+      upstreamTimeoutMs: dp.upstreamTimeoutMs
+    });
+    sharedPulseByKey.set(key, pulse);
+  }
+  return pulse;
+}
+
 export function buildHubDiscoveryDocument(config: HubConfig, baseUrl = config.publicBaseUrl): Record<string, unknown> {
   const normalizedBase = baseUrl.replace(/\/+$/, "");
   const bountyDoc = buildBountyDiscovery(config.bountyRadar, `${normalizedBase}/bounty-radar`);
   const sentinelDoc = buildSentinelDiscovery(config.soliditySentinel, `${normalizedBase}/solidity-sentinel`);
   const riskDoc = buildRiskDiscovery(config.tokenRisk, `${normalizedBase}/token-risk`);
+  const defiPulseDoc = buildDefiPulseDiscovery(config.defiPulse, `${normalizedBase}/defi-pulse`);
 
   const prefixResources = (
     prefix: string,
@@ -131,7 +162,8 @@ export function buildHubDiscoveryDocument(config: HubConfig, baseUrl = config.pu
   const resources = [
     ...prefixResources("/bounty-radar", "web3-bounty-radar", bountyDoc.resources as unknown as Array<Record<string, unknown>>),
     ...prefixResources("/solidity-sentinel", "x402-solidity-sentinel", sentinelDoc.resources as unknown as Array<Record<string, unknown>>),
-    ...prefixResources("/token-risk", "x402-token-risk-api", riskDoc.resources as unknown as Array<Record<string, unknown>>)
+    ...prefixResources("/token-risk", "x402-token-risk-api", riskDoc.resources as unknown as Array<Record<string, unknown>>),
+    ...prefixResources("/defi-pulse", "x402-defi-pulse", defiPulseDoc.resources as unknown as Array<Record<string, unknown>>)
   ];
 
   return {
@@ -140,7 +172,7 @@ export function buildHubDiscoveryDocument(config: HubConfig, baseUrl = config.pu
       name: HUB_SERVICE_NAME,
       version: HUB_SERVICE_VERSION,
       description:
-        "Unified zero-dependency x402 commercial gateway aggregating Web3 Bounty Radar, Solidity Sentinel, and Token Risk API with Base USDC micropayments",
+        "Unified zero-dependency x402 commercial gateway aggregating Web3 Bounty Radar, Solidity Sentinel, Token Risk API, and DeFi Pulse with Base USDC micropayments",
       ...(config.iconUrl ? { iconUrl: config.iconUrl } : {}),
       openapiUrl: `${normalizedBase}/openapi.json`,
       mcpEndpoint: `${normalizedBase}/mcp`,
@@ -221,6 +253,30 @@ function buildServiceCatalog(config: HubConfig): Array<Record<string, unknown>> 
           priceAtomic: config.tokenRisk.priceRiskFullAtomic
         }
       ]
+    },
+    {
+      id: "defi-pulse",
+      name: "x402-defi-pulse",
+      prefix: "/defi-pulse",
+      description: "Real-time DeFiLlama top yields, multi-chain token USD prices, and Ethereum/Base gas telemetry ($0.01 Base USDC)",
+      freeEndpoints: [
+        "GET /defi-pulse/health",
+        "GET /defi-pulse/v1/gas/preview"
+      ],
+      paidEndpoints: [
+        {
+          method: "GET",
+          path: "/defi-pulse/v1/yields/top",
+          priceUsdc: formatUsdcFromAtomic(config.defiPulse.priceYieldsTopAtomic),
+          priceAtomic: config.defiPulse.priceYieldsTopAtomic
+        },
+        {
+          method: "GET",
+          path: "/defi-pulse/v1/prices",
+          priceUsdc: formatUsdcFromAtomic(config.defiPulse.pricePricesAtomic),
+          priceAtomic: config.defiPulse.pricePricesAtomic
+        }
+      ]
     }
   ];
 }
@@ -240,6 +296,15 @@ export function createHubHandler(options: CreateHubHandlerOptions = {}): (reques
       cacheTtlMs: config.bountyRadar.cacheTtlMs,
       githubToken: config.bountyRadar.githubToken,
       upstreamTimeoutMs: config.bountyRadar.upstreamTimeoutMs,
+      fetchFn: options.fetchFn
+    });
+  const pulse =
+    options.pulse ??
+    new DeFiPulseEngine({
+      rpcUrls: config.defiPulse.rpcUrls,
+      yieldsCacheTtlMs: config.defiPulse.yieldsCacheTtlMs,
+      pricesCacheTtlMs: config.defiPulse.pricesCacheTtlMs,
+      upstreamTimeoutMs: config.defiPulse.upstreamTimeoutMs,
       fetchFn: options.fetchFn
     });
   const replayCache = options.replayCache ?? new PaymentReplayCache();
@@ -267,10 +332,19 @@ export function createHubHandler(options: CreateHubHandlerOptions = {}): (reques
     startedAt,
     mountPrefix: "/token-risk"
   });
+  const defiPulseHandler = createDefiPulseHandler({
+    config: config.defiPulse,
+    pulse,
+    fetchFn: options.fetchFn,
+    replayCache,
+    startedAt,
+    mountPrefix: "/defi-pulse"
+  });
 
   const hubMcpHandler = createHubMcpHandler({
     config,
     radar,
+    pulse,
     replayCache,
     fetchFn: options.fetchFn
   });
@@ -285,7 +359,7 @@ export function createHubHandler(options: CreateHubHandlerOptions = {}): (reques
       const url = new URL(request.url, baseUrl);
       const pathname = url.pathname;
 
-      // Prefix routing to the 3 mounted x402 sub-services
+      // Prefix routing to the 4 mounted x402 sub-services
       if (pathname === "/bounty-radar" || pathname.startsWith("/bounty-radar/")) {
         return bountyHandler(rewriteRequestForPrefix(request, url, "/bounty-radar"));
       }
@@ -294,6 +368,9 @@ export function createHubHandler(options: CreateHubHandlerOptions = {}): (reques
       }
       if (pathname === "/token-risk" || pathname.startsWith("/token-risk/")) {
         return riskHandler(rewriteRequestForPrefix(request, url, "/token-risk"));
+      }
+      if (pathname === "/defi-pulse" || pathname.startsWith("/defi-pulse/")) {
+        return defiPulseHandler(rewriteRequestForPrefix(request, url, "/defi-pulse"));
       }
 
       // Unified Streamable HTTP MCP JSON-RPC 2.0 endpoint
@@ -350,7 +427,7 @@ export function createHubHandler(options: CreateHubHandlerOptions = {}): (reques
           service: HUB_SERVICE_NAME,
           version: HUB_SERVICE_VERSION,
           description:
-            "Unified zero-dependency x402 Base USDC commercial API & MCP gateway aggregating Web3 Bounty Radar, Solidity Sentinel, and Token Risk API",
+            "Unified zero-dependency x402 Base USDC commercial API & MCP gateway aggregating Web3 Bounty Radar, Solidity Sentinel, Token Risk API, and DeFi Pulse",
           endpoints: {
             health: "/health",
             x402Discovery: "/.well-known/x402",
@@ -383,7 +460,8 @@ export function createHubHandler(options: CreateHubHandlerOptions = {}): (reques
           mcpToolCount: HUB_MCP_TOOLS.length,
           services: buildServiceCatalog(config),
           cache: {
-            bountyRadar: radar.getCacheStatus()
+            bountyRadar: radar.getCacheStatus(),
+            defiPulse: pulse.getCacheStatus()
           },
           x402: {
             network: config.network,
@@ -421,7 +499,8 @@ export function createHubHandler(options: CreateHubHandlerOptions = {}): (reques
           "/mcp",
           "/bounty-radar/*",
           "/solidity-sentinel/*",
-          "/token-risk/*"
+          "/token-risk/*",
+          "/defi-pulse/*"
         ]
       });
     } catch (err) {
@@ -440,10 +519,12 @@ export async function handleHubFetchRequest(
 ): Promise<Response> {
   const config = options.config ?? loadHubConfig(env);
   const radar = options.radar ?? getSharedRadar(config, options.fetchFn);
+  const pulse = options.pulse ?? getSharedPulse(config, options.fetchFn);
   const replayCache = options.replayCache ?? sharedReplayCache;
   const handler = createHubHandler({
     config,
     radar,
+    pulse,
     fetchFn: options.fetchFn,
     replayCache,
     startedAt: options.startedAt ?? MODULE_STARTED_AT

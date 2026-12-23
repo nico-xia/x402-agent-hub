@@ -91,9 +91,116 @@ function createMockFetch(): FetchLike {
       });
     }
 
-    // Mock EVM JSON-RPC for Token Risk API
+    // Mock DeFiLlama yields & coins upstreams for DeFi Pulse
+    if (url.includes("yields.llama.fi/pools")) {
+      return new Response(
+        JSON.stringify({
+          status: "success",
+          data: [
+            {
+              pool: "morpho-base-usdc",
+              chain: "Base",
+              project: "morpho-blue",
+              symbol: "USDC",
+              tvlUsd: 45_000_000,
+              apy: 11.25,
+              apyBase: 8.25,
+              apyReward: 3.0,
+              stablecoin: true,
+              ilRisk: "no",
+              exposure: "single",
+              poolMeta: "Steakhouse"
+            },
+            {
+              pool: "aave-base-usdc",
+              chain: "Base",
+              project: "aave-v3",
+              symbol: "USDC",
+              tvlUsd: 120_000_000,
+              apy: 7.4,
+              apyBase: 7.4,
+              apyReward: 0,
+              stablecoin: true,
+              ilRisk: "no",
+              exposure: "single",
+              poolMeta: null
+            },
+            {
+              pool: "aero-base-weth-usdc",
+              chain: "Base",
+              project: "aerodrome",
+              symbol: "WETH-USDC",
+              tvlUsd: 80_000_000,
+              apy: 38.5,
+              apyBase: 12.0,
+              apyReward: 26.5,
+              stablecoin: false,
+              ilRisk: "yes",
+              exposure: "multi",
+              poolMeta: null
+            },
+            {
+              pool: "tiny-base-usdc",
+              chain: "Base",
+              project: "micro-vault",
+              symbol: "USDC",
+              tvlUsd: 50_000,
+              apy: 99.0,
+              apyBase: 99.0,
+              apyReward: 0,
+              stablecoin: true,
+              ilRisk: "no",
+              exposure: "single",
+              poolMeta: null
+            },
+            {
+              pool: "aave-eth-usdc",
+              chain: "Ethereum",
+              project: "aave-v3",
+              symbol: "USDC",
+              tvlUsd: 900_000_000,
+              apy: 5.8,
+              apyBase: 5.8,
+              apyReward: 0,
+              stablecoin: true,
+              ilRisk: "no",
+              exposure: "single",
+              poolMeta: null
+            }
+          ]
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }
+
+    if (url.includes("coins.llama.fi/prices/current/")) {
+      const ts = 1766448000;
+      return new Response(
+        JSON.stringify({
+          coins: {
+            "coingecko:ethereum": { decimals: 18, symbol: "ETH", price: 3450.5, timestamp: ts, confidence: 0.99 },
+            "coingecko:bitcoin": { decimals: 8, symbol: "BTC", price: 98500.25, timestamp: ts, confidence: 0.99 },
+            "coingecko:usd-coin": { decimals: 6, symbol: "USDC", price: 1.0, timestamp: ts, confidence: 0.99 },
+            "coingecko:solana": { decimals: 9, symbol: "SOL", price: 195.4, timestamp: ts, confidence: 0.99 },
+            "coingecko:stellar": { decimals: 7, symbol: "XLM", price: 0.42, timestamp: ts, confidence: 0.99 },
+            "coingecko:okb": { decimals: 18, symbol: "OKB", price: 52.1, timestamp: ts, confidence: 0.99 },
+            "base:0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913": { decimals: 6, symbol: "USDC", price: 0.9999, timestamp: ts, confidence: 0.99 }
+          }
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }
+
+    // Mock EVM JSON-RPC for Token Risk API & DeFi Pulse gas preview
     if (init?.method === "POST" && typeof init.body === "string") {
       const body = JSON.parse(init.body) as { id?: number; method?: string; params?: unknown[] };
+      if (body.method === "eth_gasPrice") {
+        const gasHex = url.includes("base") ? "0x4c4b40" : "0x3b9aca00"; // 0.005 Gwei on Base, 1.0 Gwei on Ethereum
+        return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id ?? 1, result: gasHex }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" }
+        });
+      }
       if (body.method === "eth_getCode") {
         // Minimal non-empty runtime bytecode with no selfdestruct
         return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id ?? 1, result: "0x60806040526004361061001e5700" }), {
@@ -123,47 +230,52 @@ describe("x402-agent-hub end-to-end", () => {
   const config = loadHubConfig({ PUBLIC_BASE_URL: BASE_URL });
   const handler = createHubHandler({ config, fetchFn: createMockFetch() });
 
-  it("serves GET / and GET /health with 3-service catalog and unified Base USDC payTo", async () => {
+  it("serves GET / and GET /health with 4-service catalog and unified Base USDC payTo", async () => {
     const rootRes = await handler(new Request(`${BASE_URL}/`));
     assert.equal(rootRes.status, 200);
     const root = (await rootRes.json()) as Record<string, unknown>;
     assert.equal(root.service, "x402-agent-hub");
-    assert.equal(root.mcpToolCount, 12);
+    assert.equal(root.version, "1.1.0");
+    assert.equal(root.mcpToolCount, 15);
     assert.equal((root.payment as Record<string, unknown>).payTo, DEFAULT_PAY_TO);
     assert.equal((root.payment as Record<string, unknown>).network, "eip155:8453");
-    assert.equal((root.services as unknown[]).length, 3);
+    assert.equal((root.services as unknown[]).length, 4);
 
     const healthRes = await handler(new Request(`${BASE_URL}/health`));
     assert.equal(healthRes.status, 200);
     const health = (await healthRes.json()) as Record<string, unknown>;
     assert.equal(health.status, "ok");
-    assert.equal((health.services as unknown[]).length, 3);
+    assert.equal((health.services as unknown[]).length, 4);
   });
 
-  it("serves unified /.well-known/x402 aggregating all 4 paid endpoints with Bazaar extensions", async () => {
+  it("serves unified /.well-known/x402 aggregating all 6 paid endpoints with Bazaar extensions", async () => {
     const res = await handler(new Request(`${BASE_URL}/.well-known/x402`));
     assert.equal(res.status, 200);
     const doc = (await res.json()) as {
+      x402Version: number;
       payment: { payTo: string; network: string };
       resources: Array<{
         path: string;
         method: string;
         priceUsdc: string;
         priceAtomic: string;
-        accepts: Array<{ resource: string; payTo: string; maxAmountRequired: string }>;
+        accepts: Array<{ resource: string; payTo: string; amount: string; maxAmountRequired: string }>;
         extensions: { bazaar?: unknown };
       }>;
     };
 
+    assert.equal(doc.x402Version, 2);
     assert.equal(doc.payment.payTo, DEFAULT_PAY_TO);
     assert.equal(doc.payment.network, "eip155:8453");
-    assert.equal(doc.resources.length, 4);
+    assert.equal(doc.resources.length, 6);
 
     const expected = [
       { path: "/bounty-radar/v1/bounties/verified", method: "GET", priceAtomic: "50000" },
       { path: "/bounty-radar/v1/bounties/search", method: "GET", priceAtomic: "20000" },
       { path: "/solidity-sentinel/v1/scan/full", method: "POST", priceAtomic: "100000" },
-      { path: "/token-risk/v1/risk/full", method: "POST", priceAtomic: "30000" }
+      { path: "/token-risk/v1/risk/full", method: "POST", priceAtomic: "30000" },
+      { path: "/defi-pulse/v1/yields/top", method: "GET", priceAtomic: "10000" },
+      { path: "/defi-pulse/v1/prices", method: "GET", priceAtomic: "10000" }
     ];
 
     for (const exp of expected) {
@@ -172,6 +284,8 @@ describe("x402-agent-hub end-to-end", () => {
       assert.equal(found.method, exp.method);
       assert.equal(found.priceAtomic, exp.priceAtomic);
       assert.equal(found.accepts[0].payTo, DEFAULT_PAY_TO);
+      assert.equal(found.accepts[0].amount, exp.priceAtomic);
+      assert.equal(found.accepts[0].maxAmountRequired, exp.priceAtomic);
       assert.equal(found.accepts[0].resource, `${BASE_URL}${exp.path}`);
       assert.ok(found.extensions?.bazaar, `Missing bazaar extension for ${exp.path}`);
     }
@@ -182,17 +296,25 @@ describe("x402-agent-hub end-to-end", () => {
     assert.equal(res.status, 200);
     const spec = (await res.json()) as {
       openapi: string;
+      info: { version: string; contact?: { name?: string; url?: string; email?: string } };
       paths: Record<string, unknown>;
       components: { schemas: Record<string, unknown> };
     };
 
     assert.equal(spec.openapi, "3.1.0");
+    assert.equal(spec.info.version, "1.1.0");
+    assert.equal(spec.info.contact?.name, "nico-xia");
+    assert.equal(spec.info.contact?.url, "https://github.com/nico-xia/x402-agent-hub");
+    assert.equal(spec.info.contact?.email, "372407961+nico-xia@users.noreply.github.com");
     assert.ok(spec.paths["/.well-known/x402"]);
     assert.ok(spec.paths["/mcp"]);
     assert.ok(spec.paths["/bounty-radar/v1/bounties/verified"]);
     assert.ok(spec.paths["/bounty-radar/v1/bounties/search"]);
     assert.ok(spec.paths["/solidity-sentinel/v1/scan/full"]);
     assert.ok(spec.paths["/token-risk/v1/risk/full"]);
+    assert.ok(spec.paths["/defi-pulse/v1/gas/preview"]);
+    assert.ok(spec.paths["/defi-pulse/v1/yields/top"]);
+    assert.ok(spec.paths["/defi-pulse/v1/prices"]);
 
     // Verify every $ref inside paths resolves to components.schemas
     const refs: string[] = [];
@@ -215,11 +337,11 @@ describe("x402-agent-hub end-to-end", () => {
     }
   });
 
-  it("serves unified MCP server card and POST /mcp across all 12 tools", async () => {
+  it("serves unified MCP server card and POST /mcp across all 15 tools", async () => {
     const cardRes = await handler(new Request(`${BASE_URL}/.well-known/mcp/server-card.json`));
     assert.equal(cardRes.status, 200);
     const card = (await cardRes.json()) as { tools: Array<{ name: string }>; transport: { endpoint: string } };
-    assert.equal(card.tools.length, 12);
+    assert.equal(card.tools.length, 15);
     assert.equal(card.transport.endpoint, `${BASE_URL}/mcp`);
 
     const listRes = await handler(
@@ -231,7 +353,7 @@ describe("x402-agent-hub end-to-end", () => {
     );
     assert.equal(listRes.status, 200);
     const listRpc = (await listRes.json()) as { result: { tools: Array<{ name: string }> } };
-    assert.equal(listRpc.result.tools.length, 12);
+    assert.equal(listRpc.result.tools.length, 15);
 
     // Call free tools from each of the 3 services via unified /mcp
     const rulesRes = await handler(
@@ -288,6 +410,68 @@ describe("x402-agent-hub end-to-end", () => {
     };
     assert.equal(unpaidPayload.status, 402);
     assert.equal(unpaidPayload.accepts[0].resource, `${BASE_URL}/solidity-sentinel/v1/scan/full`);
+
+    // Call new DeFi Pulse MCP tools (free gas preview, unpaid 402 yields, paid 200 prices)
+    const gasMcpRes = await handler(
+      new Request(`${BASE_URL}/mcp`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 5,
+          method: "tools/call",
+          params: { name: "defi_pulse_gas_preview", arguments: {} }
+        })
+      })
+    );
+    assert.equal(gasMcpRes.status, 200);
+    const gasMcpRpc = (await gasMcpRes.json()) as { result: { content: Array<{ text: string }> } };
+    const gasData = JSON.parse(gasMcpRpc.result.content[0].text) as { chains: { ethereum: { gasPriceGwei: number }; base: { gasPriceGwei: number } } };
+    assert.equal(gasData.chains.ethereum.gasPriceGwei, 1);
+    assert.equal(gasData.chains.base.gasPriceGwei, 0.005);
+
+    const unpaidYieldsMcpRes = await handler(
+      new Request(`${BASE_URL}/mcp`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 6,
+          method: "tools/call",
+          params: { name: "defi_pulse_yields_top", arguments: { chain: "Base" } }
+        })
+      })
+    );
+    assert.equal(unpaidYieldsMcpRes.status, 200);
+    const unpaidYieldsRpc = (await unpaidYieldsMcpRes.json()) as { result: { isError: boolean; content: Array<{ text: string }> } };
+    assert.equal(unpaidYieldsRpc.result.isError, true);
+    const unpaidYieldsPayload = JSON.parse(unpaidYieldsRpc.result.content[0].text) as { status: number; x402Version: number; accepts: Array<{ resource: string; amount: string }> };
+    assert.equal(unpaidYieldsPayload.status, 402);
+    assert.equal(unpaidYieldsPayload.x402Version, 2);
+    assert.equal(unpaidYieldsPayload.accepts[0].resource, `${BASE_URL}/defi-pulse/v1/yields/top`);
+    assert.equal(unpaidYieldsPayload.accepts[0].amount, "10000");
+
+    const paidPricesMcpRes = await handler(
+      new Request(`${BASE_URL}/mcp`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 7,
+          method: "tools/call",
+          params: {
+            name: "defi_pulse_prices",
+            arguments: { x_payment: createMockPaymentHeader("0x" + "55".repeat(32)), coins: "ETH,BTC,OKB" }
+          }
+        })
+      })
+    );
+    assert.equal(paidPricesMcpRes.status, 200);
+    const paidPricesRpc = (await paidPricesMcpRes.json()) as { result: { isError?: boolean; content: Array<{ text: string }> } };
+    assert.notEqual(paidPricesRpc.result.isError, true);
+    const paidPricesData = JSON.parse(paidPricesRpc.result.content[0].text) as { foundCount: number; pricesByInput: Record<string, { priceUsd: number }> };
+    assert.equal(paidPricesData.foundCount, 3);
+    assert.equal(paidPricesData.pricesByInput.ETH.priceUsd, 3450.5);
   });
 
   it("routes /bounty-radar/* for free preview, 402 challenge, and settled 200 response", async () => {
@@ -395,6 +579,109 @@ describe("x402-agent-hub end-to-end", () => {
     const paidBody = (await paidRes.json()) as { chain: string; paymentReceipt: { settled: boolean } };
     assert.equal(paidBody.chain, "base");
     assert.equal(paidBody.paymentReceipt.settled, true);
+  });
+
+  it("routes /defi-pulse/* for free health/gas preview, x402 v2 402 challenges, and settled 200 yields & prices", async () => {
+    const healthRes = await handler(new Request(`${BASE_URL}/defi-pulse/health`));
+    assert.equal(healthRes.status, 200);
+    const healthBody = (await healthRes.json()) as { status: string; service: string };
+    assert.equal(healthBody.status, "ok");
+    assert.equal(healthBody.service, "x402-defi-pulse");
+
+    const gasRes = await handler(new Request(`${BASE_URL}/defi-pulse/v1/gas/preview`));
+    assert.equal(gasRes.status, 200);
+    const gasBody = (await gasRes.json()) as {
+      chains: { ethereum: { gasPriceGwei: number; status: string }; base: { gasPriceGwei: number; status: string } };
+      upgrade: { yieldsEndpoint: string; pricesEndpoint: string };
+    };
+    assert.equal(gasBody.chains.ethereum.status, "ok");
+    assert.equal(gasBody.chains.ethereum.gasPriceGwei, 1);
+    assert.equal(gasBody.chains.base.status, "ok");
+    assert.equal(gasBody.chains.base.gasPriceGwei, 0.005);
+    assert.equal(gasBody.upgrade.yieldsEndpoint, `${BASE_URL}/defi-pulse/v1/yields/top`);
+    assert.equal(gasBody.upgrade.pricesEndpoint, `${BASE_URL}/defi-pulse/v1/prices`);
+
+    // Empty unpaid probe to /v1/yields/top MUST return standard x402 v2 HTTP 402 with bazaar extension
+    const unpaidYieldsRes = await handler(new Request(`${BASE_URL}/defi-pulse/v1/yields/top`));
+    assert.equal(unpaidYieldsRes.status, 402);
+    assert.ok(unpaidYieldsRes.headers.get("PAYMENT-REQUIRED"));
+    const unpaidYieldsBody = (await unpaidYieldsRes.json()) as {
+      x402Version: number;
+      accepts: Array<{ resource: string; amount: string; maxAmountRequired: string; payTo: string }>;
+      extensions?: { bazaar?: unknown };
+    };
+    assert.equal(unpaidYieldsBody.x402Version, 2);
+    assert.equal(unpaidYieldsBody.accepts[0].resource, `${BASE_URL}/defi-pulse/v1/yields/top`);
+    assert.equal(unpaidYieldsBody.accepts[0].amount, "10000");
+    assert.equal(unpaidYieldsBody.accepts[0].maxAmountRequired, "10000");
+    assert.equal(unpaidYieldsBody.accepts[0].payTo, DEFAULT_PAY_TO);
+    assert.ok(unpaidYieldsBody.extensions?.bazaar);
+
+    // Empty unpaid probe to /v1/prices MUST return standard x402 v2 HTTP 402 with bazaar extension
+    const unpaidPricesRes = await handler(new Request(`${BASE_URL}/defi-pulse/v1/prices`));
+    assert.equal(unpaidPricesRes.status, 402);
+    assert.ok(unpaidPricesRes.headers.get("PAYMENT-REQUIRED"));
+    const unpaidPricesBody = (await unpaidPricesRes.json()) as {
+      x402Version: number;
+      accepts: Array<{ resource: string; amount: string; maxAmountRequired: string; payTo: string }>;
+      extensions?: { bazaar?: unknown };
+    };
+    assert.equal(unpaidPricesBody.x402Version, 2);
+    assert.equal(unpaidPricesBody.accepts[0].resource, `${BASE_URL}/defi-pulse/v1/prices`);
+    assert.equal(unpaidPricesBody.accepts[0].amount, "10000");
+    assert.equal(unpaidPricesBody.accepts[0].maxAmountRequired, "10000");
+    assert.equal(unpaidPricesBody.accepts[0].payTo, DEFAULT_PAY_TO);
+    assert.ok(unpaidPricesBody.extensions?.bazaar);
+
+    // Paid /v1/yields/top with filtering + APY descending sort
+    const paidYieldsRes = await handler(
+      new Request(`${BASE_URL}/defi-pulse/v1/yields/top?chain=Base&stablecoinOnly=true&minTvlUsd=500000&limit=5`, {
+        headers: { "X-PAYMENT": createMockPaymentHeader("0x" + "66".repeat(32)) }
+      })
+    );
+    assert.equal(paidYieldsRes.status, 200);
+    assert.ok(paidYieldsRes.headers.get("X-PAYMENT-RESPONSE"));
+    const paidYieldsBody = (await paidYieldsRes.json()) as {
+      cached: boolean;
+      totalMatched: number;
+      items: Array<{ pool: string; apy: number; stablecoin: boolean; chain: string; tvlUsd: number }>;
+      paymentReceipt: { settled: boolean };
+    };
+    assert.equal(paidYieldsBody.paymentReceipt.settled, true);
+    assert.equal(paidYieldsBody.totalMatched, 2);
+    assert.equal(paidYieldsBody.items[0].pool, "morpho-base-usdc");
+    assert.equal(paidYieldsBody.items[1].pool, "aave-base-usdc");
+    assert.ok(paidYieldsBody.items[0].apy > paidYieldsBody.items[1].apy);
+
+    // Second paid /v1/yields/top hits TTL cache
+    const cachedYieldsRes = await handler(
+      new Request(`${BASE_URL}/defi-pulse/v1/yields/top?limit=2`, {
+        headers: { "X-PAYMENT": createMockPaymentHeader("0x" + "77".repeat(32)) }
+      })
+    );
+    assert.equal(cachedYieldsRes.status, 200);
+    const cachedYieldsBody = (await cachedYieldsRes.json()) as { cached: boolean; items: unknown[] };
+    assert.equal(cachedYieldsBody.cached, true);
+    assert.equal(cachedYieldsBody.items.length, 2);
+
+    // Paid /v1/prices with shortcut aliases + chain:0x... address
+    const paidPricesRes = await handler(
+      new Request(`${BASE_URL}/defi-pulse/v1/prices?coins=ETH,BTC,USDC,SOL,XLM,OKB,base:0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913`, {
+        headers: { "X-PAYMENT": createMockPaymentHeader("0x" + "88".repeat(32)) }
+      })
+    );
+    assert.equal(paidPricesRes.status, 200);
+    assert.ok(paidPricesRes.headers.get("X-PAYMENT-RESPONSE"));
+    const paidPricesBody = (await paidPricesRes.json()) as {
+      foundCount: number;
+      pricesByInput: Record<string, { priceUsd: number; coinKey: string }>;
+      paymentReceipt: { settled: boolean };
+    };
+    assert.equal(paidPricesBody.paymentReceipt.settled, true);
+    assert.equal(paidPricesBody.foundCount, 7);
+    assert.equal(paidPricesBody.pricesByInput.ETH.priceUsd, 3450.5);
+    assert.equal(paidPricesBody.pricesByInput.XLM.coinKey, "coingecko:stellar");
+    assert.equal(paidPricesBody.pricesByInput["base:0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"].priceUsd, 0.9999);
   });
 
   it("works through Cloudflare Worker, Vercel, and Node HTTP server adapters", async () => {

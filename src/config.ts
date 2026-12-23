@@ -1,9 +1,10 @@
 import { loadConfig as loadBountyConfig, type AppConfig as BountyAppConfig } from "./services/bounty-radar/config.ts";
+import { loadConfig as loadDefiPulseConfig, type AppConfig as DefiPulseAppConfig } from "./services/defi-pulse/config.ts";
 import { loadConfig as loadSentinelConfig, type AppConfig as SentinelAppConfig } from "./services/solidity-sentinel/config.ts";
 import { loadConfig as loadRiskConfig, type AppConfig as RiskAppConfig } from "./services/token-risk/config.ts";
 
 export const HUB_SERVICE_NAME = "x402-agent-hub";
-export const HUB_SERVICE_VERSION = "1.0.0";
+export const HUB_SERVICE_VERSION = "1.1.0";
 export const DEFAULT_PAY_TO = "0x681fe2a52ecee7291c06fc95ee4a0a6dbf625cbc";
 export const DEFAULT_NETWORK = "eip155:8453";
 export const DEFAULT_ASSET_BASE_USDC = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
@@ -29,6 +30,7 @@ export interface HubConfig {
   bountyRadar: BountyAppConfig;
   soliditySentinel: SentinelAppConfig;
   tokenRisk: RiskAppConfig;
+  defiPulse: DefiPulseAppConfig;
 }
 
 function getDefaultEnv(): Record<string, string | undefined> {
@@ -46,6 +48,7 @@ export function loadHubConfig(env: Record<string, string | undefined> = getDefau
   const bountyRadar = loadBountyConfig(unifiedEnv);
   const soliditySentinel = loadSentinelConfig(unifiedEnv);
   const tokenRisk = loadRiskConfig(unifiedEnv);
+  const defiPulse = loadDefiPulseConfig(unifiedEnv);
 
   return {
     host: bountyRadar.host,
@@ -66,7 +69,8 @@ export function loadHubConfig(env: Record<string, string | undefined> = getDefau
     autoSettle: bountyRadar.autoSettle,
     bountyRadar,
     soliditySentinel,
-    tokenRisk
+    tokenRisk,
+    defiPulse
   };
 }
 

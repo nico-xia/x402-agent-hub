@@ -16,6 +16,11 @@ import {
   createMcpHandler as createRiskMcpHandler,
   MCP_TOOLS as RISK_MCP_TOOLS
 } from "./services/token-risk/mcp-handler.ts";
+import type { DeFiPulseEngine } from "./services/defi-pulse/engine/pulse.ts";
+import {
+  createMcpHandler as createDefiPulseMcpHandler,
+  MCP_TOOLS as DEFI_PULSE_MCP_TOOLS
+} from "./services/defi-pulse/mcp-handler.ts";
 import type { FetchLike } from "./services/bounty-radar/types.ts";
 
 export { MCP_PROTOCOL_VERSION };
@@ -24,12 +29,14 @@ export type { JsonRpcRequest, JsonRpcResponse };
 export const HUB_MCP_TOOLS = [
   ...BOUNTY_MCP_TOOLS,
   ...SENTINEL_MCP_TOOLS,
-  ...RISK_MCP_TOOLS
+  ...RISK_MCP_TOOLS,
+  ...DEFI_PULSE_MCP_TOOLS
 ];
 
 const BOUNTY_TOOL_NAMES = new Set(BOUNTY_MCP_TOOLS.map((t) => t.name));
 const SENTINEL_TOOL_NAMES = new Set(SENTINEL_MCP_TOOLS.map((t) => t.name));
 const RISK_TOOL_NAMES = new Set(RISK_MCP_TOOLS.map((t) => t.name));
+const DEFI_PULSE_TOOL_NAMES = new Set(DEFI_PULSE_MCP_TOOLS.map((t) => t.name));
 
 export function buildHubMcpServerCard(config: HubConfig, baseUrl = config.publicBaseUrl): Record<string, unknown> {
   const normalizedBase = baseUrl.replace(/\/+$/, "");
@@ -39,7 +46,7 @@ export function buildHubMcpServerCard(config: HubConfig, baseUrl = config.public
       version: HUB_SERVICE_VERSION,
       title: "x402 Agent Hub",
       description:
-        "Unified zero-dependency x402 commercial gateway aggregating Web3 Bounty Radar, Solidity Sentinel, and Token Risk API (12 MCP tools, 4 Base USDC paid endpoints)"
+        "Unified zero-dependency x402 commercial gateway aggregating Web3 Bounty Radar, Solidity Sentinel, Token Risk API, and DeFi Pulse (15 MCP tools, 6 Base USDC paid endpoints)"
     },
     protocolVersion: MCP_PROTOCOL_VERSION,
     transport: {
@@ -66,6 +73,7 @@ export function buildHubMcpServerCard(config: HubConfig, baseUrl = config.public
 export interface HubMcpHandlerDeps {
   config: HubConfig;
   radar: BountyRadar;
+  pulse: DeFiPulseEngine;
   replayCache?: PaymentReplayCache;
   fetchFn?: FetchLike;
 }
@@ -73,7 +81,7 @@ export interface HubMcpHandlerDeps {
 export function createHubMcpHandler(deps: HubMcpHandlerDeps): {
   handlePayload: (payload: unknown, baseUrl?: string) => Promise<JsonRpcResponse | JsonRpcResponse[] | null>;
 } {
-  const { config, radar, fetchFn } = deps;
+  const { config, radar, pulse, fetchFn } = deps;
   const replayCache = deps.replayCache ?? new PaymentReplayCache();
 
   const bountyMcp = createBountyMcpHandler({
@@ -89,6 +97,12 @@ export function createHubMcpHandler(deps: HubMcpHandlerDeps): {
   });
   const riskMcp = createRiskMcpHandler({
     config: config.tokenRisk,
+    replayCache,
+    fetchFn
+  });
+  const defiPulseMcp = createDefiPulseMcpHandler({
+    config: config.defiPulse,
+    pulse,
     replayCache,
     fetchFn
   });
@@ -147,6 +161,9 @@ export function createHubMcpHandler(deps: HubMcpHandlerDeps): {
       }
       if (RISK_TOOL_NAMES.has(name)) {
         return (await riskMcp.handlePayload(req, `${normalizedBase}/token-risk`)) as JsonRpcResponse | null;
+      }
+      if (DEFI_PULSE_TOOL_NAMES.has(name)) {
+        return (await defiPulseMcp.handlePayload(req, `${normalizedBase}/defi-pulse`)) as JsonRpcResponse | null;
       }
 
       return {
