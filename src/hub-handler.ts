@@ -21,6 +21,9 @@ import { buildDiscoveryDocument as buildRiskDiscovery } from "./services/token-r
 import { DeFiPulseEngine } from "./services/defi-pulse/engine/pulse.ts";
 import { createFetchHandler as createDefiPulseHandler } from "./services/defi-pulse/fetch-handler.ts";
 import { buildDiscoveryDocument as buildDefiPulseDiscovery } from "./services/defi-pulse/x402/protocol.ts";
+import { PolymarketIntelEngine } from "./services/polymarket-intel/engine/polymarket.ts";
+import { createFetchHandler as createPolymarketHandler } from "./services/polymarket-intel/fetch-handler.ts";
+import { buildDiscoveryDocument as buildPolymarketDiscovery } from "./services/polymarket-intel/x402/protocol.ts";
 
 export type FetchHandlerEnv = Record<string, string | undefined>;
 
@@ -28,6 +31,7 @@ export interface CreateHubHandlerOptions {
   config?: HubConfig;
   radar?: BountyRadar;
   pulse?: DeFiPulseEngine;
+  polymarket?: PolymarketIntelEngine;
   fetchFn?: FetchLike;
   replayCache?: PaymentReplayCache;
   startedAt?: number;
@@ -45,6 +49,7 @@ export const CORS_HEADERS: Record<string, string> = {
 const MODULE_STARTED_AT = Date.now();
 const sharedRadarByKey = new Map<string, BountyRadar>();
 const sharedPulseByKey = new Map<string, DeFiPulseEngine>();
+const sharedPolymarketByKey = new Map<string, PolymarketIntelEngine>();
 const sharedReplayCache = new PaymentReplayCache();
 
 function jsonResponse(
@@ -141,12 +146,36 @@ function getSharedPulse(config: HubConfig, fetchFn?: FetchLike): DeFiPulseEngine
   return pulse;
 }
 
+function getSharedPolymarket(config: HubConfig, fetchFn?: FetchLike): PolymarketIntelEngine {
+  const pm = config.polymarketIntel;
+  if (fetchFn) {
+    return new PolymarketIntelEngine({
+      gammaApiBaseUrl: pm.gammaApiBaseUrl,
+      marketsCacheTtlMs: pm.marketsCacheTtlMs,
+      upstreamTimeoutMs: pm.upstreamTimeoutMs,
+      fetchFn
+    });
+  }
+  const key = `${pm.gammaApiBaseUrl}|${pm.marketsCacheTtlMs}|${pm.upstreamTimeoutMs}`;
+  let engine = sharedPolymarketByKey.get(key);
+  if (!engine) {
+    engine = new PolymarketIntelEngine({
+      gammaApiBaseUrl: pm.gammaApiBaseUrl,
+      marketsCacheTtlMs: pm.marketsCacheTtlMs,
+      upstreamTimeoutMs: pm.upstreamTimeoutMs
+    });
+    sharedPolymarketByKey.set(key, engine);
+  }
+  return engine;
+}
+
 export function buildHubDiscoveryDocument(config: HubConfig, baseUrl = config.publicBaseUrl): Record<string, unknown> {
   const normalizedBase = baseUrl.replace(/\/+$/, "");
   const bountyDoc = buildBountyDiscovery(config.bountyRadar, `${normalizedBase}/bounty-radar`);
   const sentinelDoc = buildSentinelDiscovery(config.soliditySentinel, `${normalizedBase}/solidity-sentinel`);
   const riskDoc = buildRiskDiscovery(config.tokenRisk, `${normalizedBase}/token-risk`);
   const defiPulseDoc = buildDefiPulseDiscovery(config.defiPulse, `${normalizedBase}/defi-pulse`);
+  const polymarketDoc = buildPolymarketDiscovery(config.polymarketIntel, `${normalizedBase}/polymarket-intel`);
 
   const prefixResources = (
     prefix: string,
@@ -163,7 +192,8 @@ export function buildHubDiscoveryDocument(config: HubConfig, baseUrl = config.pu
     ...prefixResources("/bounty-radar", "web3-bounty-radar", bountyDoc.resources as unknown as Array<Record<string, unknown>>),
     ...prefixResources("/solidity-sentinel", "x402-solidity-sentinel", sentinelDoc.resources as unknown as Array<Record<string, unknown>>),
     ...prefixResources("/token-risk", "x402-token-risk-api", riskDoc.resources as unknown as Array<Record<string, unknown>>),
-    ...prefixResources("/defi-pulse", "x402-defi-pulse", defiPulseDoc.resources as unknown as Array<Record<string, unknown>>)
+    ...prefixResources("/defi-pulse", "x402-defi-pulse", defiPulseDoc.resources as unknown as Array<Record<string, unknown>>),
+    ...prefixResources("/polymarket-intel", "x402-polymarket-intel", polymarketDoc.resources as unknown as Array<Record<string, unknown>>)
   ];
 
   return {
@@ -172,7 +202,7 @@ export function buildHubDiscoveryDocument(config: HubConfig, baseUrl = config.pu
       name: HUB_SERVICE_NAME,
       version: HUB_SERVICE_VERSION,
       description:
-        "Unified zero-dependency x402 commercial gateway aggregating Web3 Bounty Radar, Solidity Sentinel, Token Risk API, and DeFi Pulse with Base USDC micropayments",
+        "Unified zero-dependency x402 commercial gateway aggregating Web3 Bounty Radar, Solidity Sentinel, Token Risk API, DeFi Pulse, and Polymarket Intel with Base USDC micropayments",
       ...(config.iconUrl ? { iconUrl: config.iconUrl } : {}),
       openapiUrl: `${normalizedBase}/openapi.json`,
       mcpEndpoint: `${normalizedBase}/mcp`,
@@ -277,6 +307,30 @@ function buildServiceCatalog(config: HubConfig): Array<Record<string, unknown>> 
           priceAtomic: config.defiPulse.pricePricesAtomic
         }
       ]
+    },
+    {
+      id: "polymarket-intel",
+      name: "x402-polymarket-intel",
+      prefix: "/polymarket-intel",
+      description: "Real-time Polymarket prediction market probabilities, 24h volume, liquidity scores, and spread/arbitrage signals ($0.01 Base USDC)",
+      freeEndpoints: [
+        "GET /polymarket-intel/health",
+        "GET /polymarket-intel/v1/markets/preview"
+      ],
+      paidEndpoints: [
+        {
+          method: "GET",
+          path: "/polymarket-intel/v1/markets/trending",
+          priceUsdc: formatUsdcFromAtomic(config.polymarketIntel.priceTrendingAtomic),
+          priceAtomic: config.polymarketIntel.priceTrendingAtomic
+        },
+        {
+          method: "GET",
+          path: "/polymarket-intel/v1/markets/search",
+          priceUsdc: formatUsdcFromAtomic(config.polymarketIntel.priceSearchAtomic),
+          priceAtomic: config.polymarketIntel.priceSearchAtomic
+        }
+      ]
     }
   ];
 }
@@ -305,6 +359,14 @@ export function createHubHandler(options: CreateHubHandlerOptions = {}): (reques
       yieldsCacheTtlMs: config.defiPulse.yieldsCacheTtlMs,
       pricesCacheTtlMs: config.defiPulse.pricesCacheTtlMs,
       upstreamTimeoutMs: config.defiPulse.upstreamTimeoutMs,
+      fetchFn: options.fetchFn
+    });
+  const polymarket =
+    options.polymarket ??
+    new PolymarketIntelEngine({
+      gammaApiBaseUrl: config.polymarketIntel.gammaApiBaseUrl,
+      marketsCacheTtlMs: config.polymarketIntel.marketsCacheTtlMs,
+      upstreamTimeoutMs: config.polymarketIntel.upstreamTimeoutMs,
       fetchFn: options.fetchFn
     });
   const replayCache = options.replayCache ?? new PaymentReplayCache();
@@ -340,11 +402,20 @@ export function createHubHandler(options: CreateHubHandlerOptions = {}): (reques
     startedAt,
     mountPrefix: "/defi-pulse"
   });
+  const polymarketHandler = createPolymarketHandler({
+    config: config.polymarketIntel,
+    polymarket,
+    fetchFn: options.fetchFn,
+    replayCache,
+    startedAt,
+    mountPrefix: "/polymarket-intel"
+  });
 
   const hubMcpHandler = createHubMcpHandler({
     config,
     radar,
     pulse,
+    polymarket,
     replayCache,
     fetchFn: options.fetchFn
   });
@@ -359,7 +430,7 @@ export function createHubHandler(options: CreateHubHandlerOptions = {}): (reques
       const url = new URL(request.url, baseUrl);
       const pathname = url.pathname;
 
-      // Prefix routing to the 4 mounted x402 sub-services
+      // Prefix routing to the 5 mounted x402 sub-services
       if (pathname === "/bounty-radar" || pathname.startsWith("/bounty-radar/")) {
         return bountyHandler(rewriteRequestForPrefix(request, url, "/bounty-radar"));
       }
@@ -372,21 +443,26 @@ export function createHubHandler(options: CreateHubHandlerOptions = {}): (reques
       if (pathname === "/defi-pulse" || pathname.startsWith("/defi-pulse/")) {
         return defiPulseHandler(rewriteRequestForPrefix(request, url, "/defi-pulse"));
       }
+      if (pathname === "/polymarket-intel" || pathname.startsWith("/polymarket-intel/")) {
+        return polymarketHandler(rewriteRequestForPrefix(request, url, "/polymarket-intel"));
+      }
 
       if (pathname === "/llms.txt" && request.method === "GET") {
         const llmsTxt = [
           "# x402 Agent Hub",
           "",
-          "> Unified zero-dependency x402 v2 commercial API gateway & 15-tool Streamable HTTP MCP server on Base Mainnet USDC ($0.01-$0.10/call via PayAI Facilitator, zero API keys).",
+          "> Unified zero-dependency x402 v2 commercial API gateway & 18-tool Streamable HTTP MCP server on Base Mainnet USDC ($0.01-$0.10/call via PayAI Facilitator, zero API keys).",
           "",
           "## Discovery",
           `- x402 Discovery: ${baseUrl}/.well-known/x402`,
           `- OpenAPI 3.1: ${baseUrl}/openapi.json`,
-          `- Streamable HTTP MCP (15 tools): ${baseUrl}/mcp`,
+          `- Streamable HTTP MCP (18 tools): ${baseUrl}/mcp`,
           `- MCP Server Card: ${baseUrl}/.well-known/mcp/server-card.json`,
           `- Agents JSON: ${baseUrl}/.well-known/agents.json`,
           "",
           "## Paid Endpoints (Base Mainnet USDC, x402 v2 exact)",
+          `- GET ${baseUrl}/polymarket-intel/v1/markets/trending ($0.01 USDC) — Trending Polymarket prediction markets with probabilities, impliedSum & spread arbitrage signals`,
+          `- GET ${baseUrl}/polymarket-intel/v1/markets/search ($0.01 USDC) — Keyword search active Polymarket markets with implied probabilities & liquidity scores`,
           `- GET ${baseUrl}/defi-pulse/v1/yields/top ($0.01 USDC) — Top verified DeFiLlama yields with TVL/stablecoin filtering`,
           `- GET ${baseUrl}/defi-pulse/v1/prices ($0.01 USDC) — Multi-chain live token prices & 24h changes`,
           `- GET ${baseUrl}/bounty-radar/v1/bounties/search ($0.02 USDC) — Filtered Web3 & OSS bounty search`,
@@ -395,6 +471,7 @@ export function createHubHandler(options: CreateHubHandlerOptions = {}): (reques
           `- POST ${baseUrl}/solidity-sentinel/v1/scan/full ($0.10 USDC) — 18-rule defensive Solidity static security audit`,
           "",
           "## Free Preview Endpoints",
+          `- GET ${baseUrl}/polymarket-intel/v1/markets/preview`,
           `- GET ${baseUrl}/defi-pulse/v1/gas/preview`,
           `- GET ${baseUrl}/bounty-radar/v1/bounties/preview`,
           `- POST ${baseUrl}/solidity-sentinel/v1/scan/preview`,
@@ -421,7 +498,7 @@ export function createHubHandler(options: CreateHubHandlerOptions = {}): (reques
             version: 2,
             network: config.network,
             asset: config.asset,
-            payTo: config.payToAddress,
+            payTo: config.payTo,
             facilitatorUrl: config.facilitatorUrl
           },
           services: buildServiceCatalog(config)
@@ -482,7 +559,7 @@ export function createHubHandler(options: CreateHubHandlerOptions = {}): (reques
           service: HUB_SERVICE_NAME,
           version: HUB_SERVICE_VERSION,
           description:
-            "Unified zero-dependency x402 Base USDC commercial API & MCP gateway aggregating Web3 Bounty Radar, Solidity Sentinel, Token Risk API, and DeFi Pulse",
+            "Unified zero-dependency x402 Base USDC commercial API & MCP gateway aggregating Web3 Bounty Radar, Solidity Sentinel, Token Risk API, DeFi Pulse, and Polymarket Intel",
           endpoints: {
             health: "/health",
             x402Discovery: "/.well-known/x402",
@@ -516,7 +593,8 @@ export function createHubHandler(options: CreateHubHandlerOptions = {}): (reques
           services: buildServiceCatalog(config),
           cache: {
             bountyRadar: radar.getCacheStatus(),
-            defiPulse: pulse.getCacheStatus()
+            defiPulse: pulse.getCacheStatus(),
+            polymarketIntel: polymarket.getCacheStatus()
           },
           x402: {
             network: config.network,
@@ -555,7 +633,8 @@ export function createHubHandler(options: CreateHubHandlerOptions = {}): (reques
           "/bounty-radar/*",
           "/solidity-sentinel/*",
           "/token-risk/*",
-          "/defi-pulse/*"
+          "/defi-pulse/*",
+          "/polymarket-intel/*"
         ]
       });
     } catch (err) {
@@ -575,11 +654,13 @@ export async function handleHubFetchRequest(
   const config = options.config ?? loadHubConfig(env);
   const radar = options.radar ?? getSharedRadar(config, options.fetchFn);
   const pulse = options.pulse ?? getSharedPulse(config, options.fetchFn);
+  const polymarket = options.polymarket ?? getSharedPolymarket(config, options.fetchFn);
   const replayCache = options.replayCache ?? sharedReplayCache;
   const handler = createHubHandler({
     config,
     radar,
     pulse,
+    polymarket,
     fetchFn: options.fetchFn,
     replayCache,
     startedAt: options.startedAt ?? MODULE_STARTED_AT

@@ -1,7 +1,7 @@
 {
   "name": "x402-agent-hub",
-  "version": "1.1.0",
-  "description": "Zero-dependency unified x402 Base USDC commercial API & MCP edge gateway aggregating Web3 Bounty Radar, Solidity Sentinel, Token Risk API, and DeFi Pulse.",
+  "version": "1.2.0",
+  "description": "Zero-dependency unified x402 Base USDC commercial API & MCP edge gateway aggregating Web3 Bounty Radar, Solidity Sentinel, Token Risk API, DeFi Pulse, and Polymarket Intel.",
   "type": "module",
   "license": "MIT",
   "engines": {
@@ -27,6 +27,8 @@
     "solidity-security",
     "token-risk",
     "web3-bounty",
+    "defi-pulse",
+    "polymarket",
     "http-402"
   ]
 }

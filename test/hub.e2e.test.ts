@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import { describe, it } from "node:test";
 import apiEntry from "../api/index.ts";
 import { DEFAULT_PAY_TO, loadHubConfig } from "../src/config.ts";
@@ -191,6 +192,91 @@ function createMockFetch(): FetchLike {
       );
     }
 
+    // Mock Polymarket Gamma API markets upstream
+    if (url.includes("gamma-api.polymarket.com/markets")) {
+      return new Response(
+        JSON.stringify([
+          {
+            id: "pm-btc-150k",
+            slug: "will-bitcoin-hit-150k-in-2026",
+            question: "Will Bitcoin hit $150k in 2026?",
+            category: "Crypto",
+            outcomes: JSON.stringify(["Yes", "No"]),
+            outcomePrices: JSON.stringify(["0.64", "0.36"]),
+            volume24hr: 2_450_000,
+            volumeNum: 12_500_000,
+            liquidityNum: 850_000,
+            bestBid: 0.63,
+            bestAsk: 0.65,
+            spread: 0.02,
+            lastTradePrice: 0.64,
+            oneDayPriceChange: 0.05,
+            endDate: "2026-12-31T23:59:59Z",
+            active: true,
+            closed: false
+          },
+          {
+            id: "pm-fed-cut",
+            slug: "fed-rate-cut-q1-2027",
+            question: "Will the Fed cut rates in Q1 2027?",
+            category: "Macro",
+            outcomes: JSON.stringify(["Yes", "No"]),
+            outcomePrices: JSON.stringify(["0.55", "0.49"]),
+            volume24hr: 1_800_000,
+            volumeNum: 9_100_000,
+            liquidityNum: 1_200_000,
+            bestBid: 0.53,
+            bestAsk: 0.57,
+            spread: 0.04,
+            lastTradePrice: 0.55,
+            oneDayPriceChange: -0.02,
+            endDate: "2027-03-31T23:59:59Z",
+            active: true,
+            closed: false
+          },
+          {
+            id: "pm-eth-etf",
+            slug: "ethereum-staking-etf-approved",
+            question: "Will Ethereum staking ETF be approved in 2027?",
+            category: "Crypto",
+            outcomes: JSON.stringify(["Yes", "No"]),
+            outcomePrices: JSON.stringify(["0.72", "0.28"]),
+            volume24hr: 950_000,
+            volumeNum: 4_300_000,
+            liquidityNum: 320_000,
+            bestBid: 0.71,
+            bestAsk: 0.73,
+            spread: 0.02,
+            lastTradePrice: 0.72,
+            oneDayPriceChange: 0.03,
+            endDate: "2027-06-30T23:59:59Z",
+            active: true,
+            closed: false
+          },
+          {
+            id: "pm-small-illiquid",
+            slug: "micro-bitcoin-niche-market",
+            question: "Will Bitcoin dominance exceed 70% this week?",
+            category: "Crypto",
+            outcomes: JSON.stringify(["Yes", "No"]),
+            outcomePrices: JSON.stringify(["0.12", "0.85"]),
+            volume24hr: 15_000,
+            volumeNum: 40_000,
+            liquidityNum: 8_000,
+            bestBid: 0.09,
+            bestAsk: 0.16,
+            spread: 0.07,
+            lastTradePrice: 0.12,
+            oneDayPriceChange: 0.01,
+            endDate: "2026-12-30T23:59:59Z",
+            active: true,
+            closed: false
+          }
+        ]),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }
+
     // Mock EVM JSON-RPC for Token Risk API & DeFi Pulse gas preview
     if (init?.method === "POST" && typeof init.body === "string") {
       const body = JSON.parse(init.body) as { id?: number; method?: string; params?: unknown[] };
@@ -230,25 +316,48 @@ describe("x402-agent-hub end-to-end", () => {
   const config = loadHubConfig({ PUBLIC_BASE_URL: BASE_URL });
   const handler = createHubHandler({ config, fetchFn: createMockFetch() });
 
-  it("serves GET / and GET /health with 4-service catalog and unified Base USDC payTo", async () => {
+  it("serves GET / and GET /health with 5-service catalog and unified Base USDC payTo", async () => {
     const rootRes = await handler(new Request(`${BASE_URL}/`));
     assert.equal(rootRes.status, 200);
     const root = (await rootRes.json()) as Record<string, unknown>;
     assert.equal(root.service, "x402-agent-hub");
-    assert.equal(root.version, "1.1.0");
-    assert.equal(root.mcpToolCount, 15);
+    assert.equal(root.version, "1.2.0");
+    assert.equal(root.mcpToolCount, 18);
     assert.equal((root.payment as Record<string, unknown>).payTo, DEFAULT_PAY_TO);
     assert.equal((root.payment as Record<string, unknown>).network, "eip155:8453");
-    assert.equal((root.services as unknown[]).length, 4);
+    assert.equal((root.services as unknown[]).length, 5);
 
     const healthRes = await handler(new Request(`${BASE_URL}/health`));
     assert.equal(healthRes.status, 200);
     const health = (await healthRes.json()) as Record<string, unknown>;
     assert.equal(health.status, "ok");
-    assert.equal((health.services as unknown[]).length, 4);
+    assert.equal((health.services as unknown[]).length, 5);
+
+    // Verify /llms.txt and /.well-known/agents.json include polymarket-intel and valid payTo
+    const llmsRes = await handler(new Request(`${BASE_URL}/llms.txt`));
+    assert.equal(llmsRes.status, 200);
+    const llmsText = await llmsRes.text();
+    assert.ok(llmsText.includes("18-tool") || llmsText.includes("18 tools"));
+    assert.ok(llmsText.includes("/polymarket-intel/v1/markets/trending"));
+    assert.ok(llmsText.includes("/polymarket-intel/v1/markets/search"));
+
+    const agentsRes = await handler(new Request(`${BASE_URL}/.well-known/agents.json`));
+    assert.equal(agentsRes.status, 200);
+    const agentsJson = (await agentsRes.json()) as { version: string; payment: { payTo: string }; services: unknown[] };
+    assert.equal(agentsJson.version, "1.2.0");
+    assert.equal(agentsJson.payment.payTo, DEFAULT_PAY_TO);
+    assert.equal(agentsJson.services.length, 5);
+
+    // Verify server.json version 1.2.0 and description <= 100 chars
+    const serverJson = JSON.parse(fs.readFileSync(new URL("../server.json", import.meta.url), "utf8")) as {
+      version: string;
+      description: string;
+    };
+    assert.equal(serverJson.version, "1.2.0");
+    assert.ok(serverJson.description.length <= 100, `server.json description too long: ${serverJson.description.length}`);
   });
 
-  it("serves unified /.well-known/x402 aggregating all 6 paid endpoints with Bazaar extensions", async () => {
+  it("serves unified /.well-known/x402 aggregating all 8 paid endpoints with Bazaar extensions", async () => {
     const res = await handler(new Request(`${BASE_URL}/.well-known/x402`));
     assert.equal(res.status, 200);
     const doc = (await res.json()) as {
@@ -267,7 +376,7 @@ describe("x402-agent-hub end-to-end", () => {
     assert.equal(doc.x402Version, 2);
     assert.equal(doc.payment.payTo, DEFAULT_PAY_TO);
     assert.equal(doc.payment.network, "eip155:8453");
-    assert.equal(doc.resources.length, 6);
+    assert.equal(doc.resources.length, 8);
 
     const expected = [
       { path: "/bounty-radar/v1/bounties/verified", method: "GET", priceAtomic: "50000" },
@@ -275,7 +384,9 @@ describe("x402-agent-hub end-to-end", () => {
       { path: "/solidity-sentinel/v1/scan/full", method: "POST", priceAtomic: "100000" },
       { path: "/token-risk/v1/risk/full", method: "POST", priceAtomic: "30000" },
       { path: "/defi-pulse/v1/yields/top", method: "GET", priceAtomic: "10000" },
-      { path: "/defi-pulse/v1/prices", method: "GET", priceAtomic: "10000" }
+      { path: "/defi-pulse/v1/prices", method: "GET", priceAtomic: "10000" },
+      { path: "/polymarket-intel/v1/markets/trending", method: "GET", priceAtomic: "10000" },
+      { path: "/polymarket-intel/v1/markets/search", method: "GET", priceAtomic: "10000" }
     ];
 
     for (const exp of expected) {
@@ -302,7 +413,7 @@ describe("x402-agent-hub end-to-end", () => {
     };
 
     assert.equal(spec.openapi, "3.1.0");
-    assert.equal(spec.info.version, "1.1.0");
+    assert.equal(spec.info.version, "1.2.0");
     assert.equal(spec.info.contact?.name, "nico-xia");
     assert.equal(spec.info.contact?.url, "https://github.com/nico-xia/x402-agent-hub");
     assert.equal(spec.info.contact?.email, "372407961+nico-xia@users.noreply.github.com");
@@ -315,6 +426,9 @@ describe("x402-agent-hub end-to-end", () => {
     assert.ok(spec.paths["/defi-pulse/v1/gas/preview"]);
     assert.ok(spec.paths["/defi-pulse/v1/yields/top"]);
     assert.ok(spec.paths["/defi-pulse/v1/prices"]);
+    assert.ok(spec.paths["/polymarket-intel/v1/markets/preview"]);
+    assert.ok(spec.paths["/polymarket-intel/v1/markets/trending"]);
+    assert.ok(spec.paths["/polymarket-intel/v1/markets/search"]);
 
     // Verify every $ref inside paths resolves to components.schemas
     const refs: string[] = [];
@@ -337,11 +451,11 @@ describe("x402-agent-hub end-to-end", () => {
     }
   });
 
-  it("serves unified MCP server card and POST /mcp across all 15 tools", async () => {
+  it("serves unified MCP server card and POST /mcp across all 18 tools", async () => {
     const cardRes = await handler(new Request(`${BASE_URL}/.well-known/mcp/server-card.json`));
     assert.equal(cardRes.status, 200);
     const card = (await cardRes.json()) as { tools: Array<{ name: string }>; transport: { endpoint: string } };
-    assert.equal(card.tools.length, 15);
+    assert.equal(card.tools.length, 18);
     assert.equal(card.transport.endpoint, `${BASE_URL}/mcp`);
 
     const listRes = await handler(
@@ -353,7 +467,7 @@ describe("x402-agent-hub end-to-end", () => {
     );
     assert.equal(listRes.status, 200);
     const listRpc = (await listRes.json()) as { result: { tools: Array<{ name: string }> } };
-    assert.equal(listRpc.result.tools.length, 15);
+    assert.equal(listRpc.result.tools.length, 18);
 
     // Call free tools from each of the 3 services via unified /mcp
     const rulesRes = await handler(
@@ -472,6 +586,69 @@ describe("x402-agent-hub end-to-end", () => {
     const paidPricesData = JSON.parse(paidPricesRpc.result.content[0].text) as { foundCount: number; pricesByInput: Record<string, { priceUsd: number }> };
     assert.equal(paidPricesData.foundCount, 3);
     assert.equal(paidPricesData.pricesByInput.ETH.priceUsd, 3450.5);
+
+    // Call Polymarket Intel MCP tools (free preview, unpaid 402 trending, paid 200 search)
+    const pmPreviewMcpRes = await handler(
+      new Request(`${BASE_URL}/mcp`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 8,
+          method: "tools/call",
+          params: { name: "polymarket_markets_preview", arguments: {} }
+        })
+      })
+    );
+    assert.equal(pmPreviewMcpRes.status, 200);
+    const pmPreviewRpc = (await pmPreviewMcpRes.json()) as { result: { content: Array<{ text: string }> } };
+    const pmPreviewData = JSON.parse(pmPreviewRpc.result.content[0].text) as { items: Array<{ id: string }> };
+    assert.equal(pmPreviewData.items.length, 3);
+    assert.equal(pmPreviewData.items[0].id, "pm-btc-150k");
+
+    const pmUnpaidMcpRes = await handler(
+      new Request(`${BASE_URL}/mcp`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 9,
+          method: "tools/call",
+          params: { name: "polymarket_markets_trending", arguments: { limit: 5 } }
+        })
+      })
+    );
+    assert.equal(pmUnpaidMcpRes.status, 200);
+    const pmUnpaidRpc = (await pmUnpaidMcpRes.json()) as { result: { isError: boolean; content: Array<{ text: string }> } };
+    assert.equal(pmUnpaidRpc.result.isError, true);
+    const pmUnpaidPayload = JSON.parse(pmUnpaidRpc.result.content[0].text) as { status: number; x402Version: number; accepts: Array<{ resource: string; amount: string }> };
+    assert.equal(pmUnpaidPayload.status, 402);
+    assert.equal(pmUnpaidPayload.x402Version, 2);
+    assert.equal(pmUnpaidPayload.accepts[0].resource, `${BASE_URL}/polymarket-intel/v1/markets/trending`);
+    assert.equal(pmUnpaidPayload.accepts[0].amount, "10000");
+
+    const pmPaidSearchMcpRes = await handler(
+      new Request(`${BASE_URL}/mcp`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 10,
+          method: "tools/call",
+          params: {
+            name: "polymarket_markets_search",
+            arguments: { x_payment: createMockPaymentHeader("0x" + "99".repeat(32)), q: "bitcoin" }
+          }
+        })
+      })
+    );
+    assert.equal(pmPaidSearchMcpRes.status, 200);
+    const pmPaidSearchRpc = (await pmPaidSearchMcpRes.json()) as { result: { isError?: boolean; content: Array<{ text: string }> } };
+    assert.notEqual(pmPaidSearchRpc.result.isError, true);
+    const pmPaidSearchData = JSON.parse(pmPaidSearchRpc.result.content[0].text) as { totalMatched: number; items: Array<{ id: string; liquidityScore: number }> };
+    assert.equal(pmPaidSearchData.totalMatched, 2);
+    assert.equal(pmPaidSearchData.items[0].id, "pm-btc-150k");
+    assert.ok(pmPaidSearchData.items[0].liquidityScore > 50);
   });
 
   it("routes /bounty-radar/* for free preview, 402 challenge, and settled 200 response", async () => {
@@ -682,6 +859,105 @@ describe("x402-agent-hub end-to-end", () => {
     assert.equal(paidPricesBody.pricesByInput.ETH.priceUsd, 3450.5);
     assert.equal(paidPricesBody.pricesByInput.XLM.coinKey, "coingecko:stellar");
     assert.equal(paidPricesBody.pricesByInput["base:0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"].priceUsd, 0.9999);
+  });
+
+  it("routes /polymarket-intel/* for free preview, x402 v2 402 challenges, and settled 200 trending & search", async () => {
+    const healthRes = await handler(new Request(`${BASE_URL}/polymarket-intel/health`));
+    assert.equal(healthRes.status, 200);
+    const healthBody = (await healthRes.json()) as { status: string; service: string };
+    assert.equal(healthBody.status, "ok");
+    assert.equal(healthBody.service, "x402-polymarket-intel");
+
+    // Free preview returns top 3 active markets sorted by 24h volume with parsed probabilities
+    const previewRes = await handler(new Request(`${BASE_URL}/polymarket-intel/v1/markets/preview`));
+    assert.equal(previewRes.status, 200);
+    const previewBody = (await previewRes.json()) as {
+      items: Array<{ id: string; volume24h: number; outcomes: Array<{ outcome: string; probability: number; probabilityPct: number }> }>;
+      upgrade: { trendingEndpoint: string; searchEndpoint: string };
+    };
+    assert.equal(previewBody.items.length, 3);
+    assert.equal(previewBody.items[0].id, "pm-btc-150k");
+    assert.equal(previewBody.items[0].outcomes[0].outcome, "Yes");
+    assert.equal(previewBody.items[0].outcomes[0].probability, 0.64);
+    assert.equal(previewBody.items[0].outcomes[0].probabilityPct, 64);
+    assert.ok(previewBody.items[0].volume24h >= previewBody.items[1].volume24h);
+    assert.equal(previewBody.upgrade.trendingEndpoint, `${BASE_URL}/polymarket-intel/v1/markets/trending`);
+    assert.equal(previewBody.upgrade.searchEndpoint, `${BASE_URL}/polymarket-intel/v1/markets/search`);
+
+    // Empty unpaid probe to /v1/markets/trending MUST return standard x402 v2 HTTP 402 with bazaar extension
+    const unpaidTrendingRes = await handler(new Request(`${BASE_URL}/polymarket-intel/v1/markets/trending`));
+    assert.equal(unpaidTrendingRes.status, 402);
+    assert.ok(unpaidTrendingRes.headers.get("PAYMENT-REQUIRED"));
+    const unpaidTrendingBody = (await unpaidTrendingRes.json()) as {
+      x402Version: number;
+      accepts: Array<{ resource: string; amount: string; maxAmountRequired: string; payTo: string }>;
+      extensions?: { bazaar?: unknown };
+    };
+    assert.equal(unpaidTrendingBody.x402Version, 2);
+    assert.equal(unpaidTrendingBody.accepts[0].resource, `${BASE_URL}/polymarket-intel/v1/markets/trending`);
+    assert.equal(unpaidTrendingBody.accepts[0].amount, "10000");
+    assert.equal(unpaidTrendingBody.accepts[0].maxAmountRequired, "10000");
+    assert.equal(unpaidTrendingBody.accepts[0].payTo, DEFAULT_PAY_TO);
+    assert.ok(unpaidTrendingBody.extensions?.bazaar);
+
+    // Empty unpaid probe to /v1/markets/search MUST return standard x402 v2 HTTP 402 with bazaar extension
+    const unpaidSearchRes = await handler(new Request(`${BASE_URL}/polymarket-intel/v1/markets/search`));
+    assert.equal(unpaidSearchRes.status, 402);
+    assert.ok(unpaidSearchRes.headers.get("PAYMENT-REQUIRED"));
+    const unpaidSearchBody = (await unpaidSearchRes.json()) as {
+      x402Version: number;
+      accepts: Array<{ resource: string; amount: string; maxAmountRequired: string; payTo: string }>;
+      extensions?: { bazaar?: unknown };
+    };
+    assert.equal(unpaidSearchBody.x402Version, 2);
+    assert.equal(unpaidSearchBody.accepts[0].resource, `${BASE_URL}/polymarket-intel/v1/markets/search`);
+    assert.equal(unpaidSearchBody.accepts[0].amount, "10000");
+    assert.equal(unpaidSearchBody.accepts[0].maxAmountRequired, "10000");
+    assert.equal(unpaidSearchBody.accepts[0].payTo, DEFAULT_PAY_TO);
+    assert.ok(unpaidSearchBody.extensions?.bazaar);
+
+    // Paid /v1/markets/trending with filtering & sortBy=impliedEdge
+    const paidTrendingRes = await handler(
+      new Request(`${BASE_URL}/polymarket-intel/v1/markets/trending?minLiquidity=100000&minVolume24h=500000&sortBy=impliedEdge&limit=5`, {
+        headers: { "X-PAYMENT": createMockPaymentHeader("0x" + "a1".repeat(32)) }
+      })
+    );
+    assert.equal(paidTrendingRes.status, 200);
+    assert.ok(paidTrendingRes.headers.get("X-PAYMENT-RESPONSE"));
+    const paidTrendingBody = (await paidTrendingRes.json()) as {
+      cached: boolean;
+      totalMatched: number;
+      items: Array<{ id: string; impliedSum: number; arbitrageSignal: { signal: string; hasSpreadSignal: boolean; impliedDeviation: number } }>;
+      paymentReceipt: { settled: boolean };
+    };
+    assert.equal(paidTrendingBody.paymentReceipt.settled, true);
+    assert.equal(paidTrendingBody.cached, true);
+    assert.equal(paidTrendingBody.totalMatched, 3);
+    assert.equal(paidTrendingBody.items[0].id, "pm-fed-cut");
+    assert.equal(paidTrendingBody.items[0].impliedSum, 1.04);
+    assert.equal(paidTrendingBody.items[0].arbitrageSignal.signal, "overpriced_book");
+    assert.equal(paidTrendingBody.items[0].arbitrageSignal.hasSpreadSignal, true);
+
+    // Paid /v1/markets/search with keyword q + minLiquidity
+    const paidSearchRes = await handler(
+      new Request(`${BASE_URL}/polymarket-intel/v1/markets/search?q=bitcoin&minLiquidity=50000`, {
+        headers: { "X-PAYMENT": createMockPaymentHeader("0x" + "a2".repeat(32)) }
+      })
+    );
+    assert.equal(paidSearchRes.status, 200);
+    assert.ok(paidSearchRes.headers.get("X-PAYMENT-RESPONSE"));
+    const paidSearchBody = (await paidSearchRes.json()) as {
+      query: string;
+      totalMatched: number;
+      items: Array<{ id: string; liquidityScore: number; impliedSum: number }>;
+      paymentReceipt: { settled: boolean };
+    };
+    assert.equal(paidSearchBody.paymentReceipt.settled, true);
+    assert.equal(paidSearchBody.query, "bitcoin");
+    assert.equal(paidSearchBody.totalMatched, 1);
+    assert.equal(paidSearchBody.items[0].id, "pm-btc-150k");
+    assert.equal(paidSearchBody.items[0].impliedSum, 1);
+    assert.ok(paidSearchBody.items[0].liquidityScore > 50);
   });
 
   it("works through Cloudflare Worker, Vercel, and Node HTTP server adapters", async () => {
